@@ -1,0 +1,128 @@
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:28.1
+    container_name: btc-wallet-regtest-bitcoind
+    restart: unless-stopped
+    command: ['-conf=/etc/bitcoin/bitcoin.conf']
+    volumes:
+      - regtest_bitcoin_data:/home/bitcoin/.bitcoin
+      - ./bitcoin.conf:/etc/bitcoin/bitcoin.conf:ro
+    ports:
+      - '127.0.0.1:18443:18443'
+      - '127.0.0.1:28332:28332'
+      - '127.0.0.1:28333:28333'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'bitcoin-cli',
+          '-conf=/etc/bitcoin/bitcoin.conf',
+          'getblockchaininfo'
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: btc-wallet-regtest-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-btcwallet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-regtest-pg-pass}
+      POSTGRES_DB: ${POSTGRES_DB:-btcwallet_regtest}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - regtest_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${POSTGRES_USER:-btcwallet} -d ${POSTGRES_DB:-btcwallet_regtest}'
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-wallet-regtest-api
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/api']
+    environment:
+      APP_ENV_NETWORK: ${APP_ENV_NETWORK:-regtest}
+      MAINNET_ENABLED: 'false'
+      DATABASE_URL: ${DATABASE_URL:-postgres://btcwallet:regtest-pg-pass@postgres:5432/btcwallet_regtest?sslmode=disable}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:18443}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:-regtest-local-dev-pass}
+      BITCOIN_REGTEST_WALLET: ${BITCOIN_REGTEST_WALLET:-regtest_miner}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      API_LISTEN_ADDR: ${API_LISTEN_ADDR:-:8081}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:8080}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+
+  listener:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-wallet-regtest-listener
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/listener']
+    environment:
+      APP_ENV_NETWORK: ${APP_ENV_NETWORK:-regtest}
+      MAINNET_ENABLED: 'false'
+      DATABASE_URL: ${DATABASE_URL:-postgres://btcwallet:regtest-pg-pass@postgres:5432/btcwallet_regtest?sslmode=disable}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:18443}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:-regtest-local-dev-pass}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      SCANNER_POLL_INTERVAL_SECONDS: ${SCANNER_POLL_INTERVAL_SECONDS:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+    container_name: btc-wallet-regtest-web
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+    depends_on:
+      api:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: btc-wallet-regtest-nginx
+    restart: unless-stopped
+    ports:
+      - '${REGTEST_HTTP_PORT:-8080}:80'
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      web:
+        condition: service_started
+      api:
+        condition: service_started
+
+volumes:
+  regtest_bitcoin_data:
+  regtest_pg_data:

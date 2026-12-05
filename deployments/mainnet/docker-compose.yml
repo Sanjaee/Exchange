@@ -1,0 +1,112 @@
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:28.1
+    container_name: btc-wallet-mainnet-bitcoind
+    restart: unless-stopped
+    stop_grace_period: 120s
+    command: ['-conf=/etc/bitcoin/bitcoin.conf']
+    volumes:
+      - mainnet_bitcoin_data:/home/bitcoin/.bitcoin
+      - ./bitcoin.conf:/etc/bitcoin/bitcoin.conf:ro
+    healthcheck:
+      test: ['CMD', 'bitcoin-cli', '-conf=/etc/bitcoin/bitcoin.conf', 'getblockchaininfo']
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: btc-wallet-mainnet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-btcwallet_prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-btcwallet_mainnet}
+    volumes:
+      - mainnet_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-btcwallet_prod} -d ${POSTGRES_DB:-btcwallet_mainnet}']
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-wallet-mainnet-api
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/api']
+    environment:
+      APP_ENV_NETWORK: mainnet
+      MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      API_LISTEN_ADDR: :8081
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:?ALLOWED_ORIGIN must be set}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+
+  listener:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-wallet-mainnet-listener
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/listener']
+    environment:
+      APP_ENV_NETWORK: mainnet
+      MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      SCANNER_POLL_INTERVAL_SECONDS: ${SCANNER_POLL_INTERVAL_SECONDS:-15}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+    container_name: btc-wallet-mainnet-web
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+    depends_on:
+      api:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: btc-wallet-mainnet-nginx
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      web:
+        condition: service_started
+      api:
+        condition: service_started
+
+volumes:
+  mainnet_bitcoin_data:
+  mainnet_pg_data:
